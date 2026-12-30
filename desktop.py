@@ -14,6 +14,7 @@ from documents import sync
 from encoder import Encoder
 from engine import Engine
 from rag import default_home
+from connections import Connections
 
 
 class Library:
@@ -82,6 +83,8 @@ class Window(QWidget):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+        self.connections = Connections(self, default_home())
+        layout.addWidget(self.connections)
         row = QHBoxLayout()
         self.question = QLineEdit()
         self.question.setPlaceholderText("질문을 입력하고 Enter를 누르세요")
@@ -201,6 +204,7 @@ class Window(QWidget):
             event.ignore()
             return
         self.timer.stop()
+        self.connections.shutdown()
         self.pool.submit(self.library.stack.close).result()
         self.pool.shutdown()
         event.accept()

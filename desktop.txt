@@ -1,2 +1,6 @@
 -r requirements.txt
 PySide6-Essentials>=6.7,<7
+fastmcp>=3.1,<4
+uvicorn>=0.34,<1
+keyring>=25,<27
+ngrok>=1.4,<2 ; sys_platform == 'darwin' or (sys_platform == 'win32' and platform_machine == 'AMD64')
