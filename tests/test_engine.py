@@ -109,5 +109,8 @@ def test_keyword_and_source(tmp_path):
         hit = engine.search("ProfileModule")[0]
         assert hit["path"].endswith("injection.md")
         assert "@Binds" in hit["text"]
+        other_hits = engine.search("ProfileModule", exclude_paths=(hit["path"],))
+        assert other_hits
+        assert all(other["path"] != hit["path"] for other in other_hits)
     finally:
         engine.close()

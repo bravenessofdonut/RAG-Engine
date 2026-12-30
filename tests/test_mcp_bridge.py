@@ -1,15 +1,19 @@
 """Install desktop.txt before running bridge tests."""
 import asyncio
 from types import SimpleNamespace
+import subprocess
+import unicodedata
 
 import pytest
 pytest.importorskip("fastmcp")
-from mcp_bridge import Guard, read
+from mcp_bridge import Guard, IndexedRevision, REQUIRED_CORE, read
 
 
 def test_reject_unindexed_path(tmp_path):
     db = SimpleNamespace(state={"files": {"one.md": {}}, "commit": "a" * 40})
-    assert read(db, tmp_path, "list")["paths"] == ["one.md"]
+    listing = read(db, tmp_path, "list")
+    assert listing["paths"] == ["one.md"]
+    assert listing["required_context"]["status"] == "missing"
     for name in ("../one.md", ".env", "C:/Windows/system.ini", "/etc/passwd"):
         with pytest.raises(ValueError):
             read(db, tmp_path, "get", name)
@@ -36,3 +40,81 @@ def test_guard():
 def test_local_app(tmp_path):
     from mcp_bridge import application
     assert application(None, None, tmp_path).remote is False
+
+
+def test_required_context_uses_indexed_revision_and_unicode_paths(tmp_path):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+             "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", *args], cwd=tmp_path)
+
+    git("init", "-b", "main")
+    policy = tmp_path / REQUIRED_CORE
+    policy.parent.mkdir()
+    policy.write_text("# 기본 지침\n확정된 자료를 확인한다.", encoding="utf-8", newline="\n")
+    extra_name = "필수지침/추가-지침.md"
+    (tmp_path / extra_name).write_text("추가 지침", encoding="utf-8")
+    doc_name = "문서관리/운영.md"
+    doc = tmp_path / doc_name
+    doc.parent.mkdir()
+    doc.write_text("저장소에 기록된 내용", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "indexed")
+    commit = git("rev-parse", "HEAD").decode().strip()
+    policy.write_text("미커밋 변경", encoding="utf-8")
+    doc.write_text("미커밋 변경", encoding="utf-8")
+
+    # Simulate filenames returned in decomposed Unicode by a checkout.
+    indexed = {unicodedata.normalize("NFD", name): {}
+               for name in (REQUIRED_CORE, extra_name, doc_name)}
+    searches = []
+
+    def search(query, limit, *, exclude_paths):
+        searches.append((query, limit, set(exclude_paths)))
+        return [{"path": doc_name}]
+
+    db = SimpleNamespace(state={"files": indexed, "commit": commit}, search=search)
+    first = read(db, tmp_path, "context")
+    ctx = first["required_context"]
+    assert first["commit"] == commit
+    assert ctx["status"] == "ready"
+    assert len(ctx["documents"]) == 2
+    assert unicodedata.normalize("NFC", ctx["documents"][0]["path"]) == REQUIRED_CORE
+    assert ctx["documents"][0]["text"] == "# 기본 지침\n확정된 자료를 확인한다."
+    assert ctx["unavailable"] == []
+
+    found = read(db, tmp_path, "search", "운영", limit=2)
+    assert found["required_context"] == ctx
+    assert found["results"] == [{"path": doc_name}]
+    assert searches == [("운영", 2, {unicodedata.normalize("NFD", REQUIRED_CORE),
+                                     unicodedata.normalize("NFD", extra_name)})]
+    assert read(db, tmp_path, "list")["required_context"] == ctx
+    full = read(db, tmp_path, "get", doc_name)
+    assert full["required_context"] == ctx
+    assert full["text"] == "저장소에 기록된 내용"
+
+
+def test_required_context_incomplete(monkeypatch, tmp_path):
+    def text(self, path, max_bytes=4_000_000):
+        if path == REQUIRED_CORE:
+            return "x" * 8001
+        return "다른 지침"
+
+    monkeypatch.setattr(IndexedRevision, "text", text)
+    db = SimpleNamespace(state={"files": {REQUIRED_CORE: {}, "필수지침/추가.md": {}},
+                                "commit": "a" * 40})
+    ctx = read(db, tmp_path, "context")["required_context"]
+    assert ctx["status"] == "incomplete"
+    assert ctx["unavailable"] == [
+        {"path": REQUIRED_CORE, "reason": "required_context_too_long"}]
+    assert ctx["documents"] == [{"path": "필수지침/추가.md", "text": "다른 지침"}]
+
+
+def test_required_core_missing(monkeypatch, tmp_path):
+    monkeypatch.setattr(IndexedRevision, "text",
+                        lambda self, path, max_bytes: "추가 지침")
+    db = SimpleNamespace(state={"files": {"필수지침/추가.md": {}}, "commit": "a" * 40})
+    ctx = read(db, tmp_path, "context")["required_context"]
+    assert ctx["status"] == "incomplete"
+    assert ctx["unavailable"] == [
+        {"path": REQUIRED_CORE, "reason": "missing_core_document"}]

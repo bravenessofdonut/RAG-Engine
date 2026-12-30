@@ -87,8 +87,9 @@ class Engine:
                 del self.records[uid]
         return changed, len(old.keys() - files.keys())
 
-    def search(self, query, limit=5):
-        ids = self.active()
+    def search(self, query, limit=5, *, exclude_paths=()):
+        excluded = set(exclude_paths)
+        ids = [uid for uid in self.active() if self.records[uid]["path"] not in excluded]
         if not ids or not query.strip():
             return []
         vector = self.encoder.encode(["query: " + query.strip()])[0]

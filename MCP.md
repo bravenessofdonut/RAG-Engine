@@ -1,4 +1,4 @@
-# HyojaRAG 0.4 · MCP 연결
+# HyojaRAG · MCP 연결
 
 맥과 Windows x64에서 Python 3.12와 Git이 필요하다. 기존 앱을 완전히 종료하고 다시 열면 desktop.txt 변경을 감지해 설치한다. 최초 실행은 터미널에서 macOS는 bash run.sh --gui, Windows는 .\run.cmd --gui로 시작하면 설치 오류를 볼 수 있다. 실행 파일 바로가기도 그대로 사용 가능하다. Windows ARM 네이티브 환경은 ngrok 패키지 자동 설치 대상에서 제외했다.
 
@@ -10,7 +10,24 @@ Claude Code 예시
 
     claude mcp add --transport http hyojarag http://127.0.0.1:8765/mcp
 
-앱을 켜 둔 상태에서 list_documents, search_knowledge, get_document를 차례대로 요청한다. 검색어 예시는 “ProfileModule에서 구현체를 어떻게 연결해?”다. 현재 커밋의 상대 경로와 본문을 확인한다. UI에서 동기화한 이후 다음 질문에 반영된다.
+앱을 켜 둔 상태에서 get_required_context, list_documents, search_knowledge, get_document를 요청한다. 검색어 예시는 “회의에서 확정된 아키텍처 변경 사항을 어떻게 반영해?”다. 현재 커밋의 상대 경로와 본문을 확인한다. UI에서 동기화한 이후 다음 질문에 반영된다.
+
+## 필수 프로젝트 지침
+
+문서 저장소의 `필수지침/프로젝트-공통-지침.md`를 기본 지침으로 사용한다. 같은 폴더 아래의 추가 마크다운도 필수 지침에 포함된다. 지침 추가와 수정은 문서 저장소의 PR 및 동기화로 반영된다.
+
+| 도구 | 제공 내용 |
+| --- | --- |
+| `get_required_context` | 필수 지침의 전체 본문, 상태, 인덱스 커밋 |
+| `search_knowledge` | 관련 문서 검색 결과, 필수 지침 |
+| `list_documents` | 인덱싱된 문서 목록, 필수 지침 |
+| `get_document` | 문서 원문, 필수 지침 |
+
+모든 조회 응답의 `required_context`에는 `status`, `paths`, `documents`, `unavailable`이 포함된다. `ready`는 필수 문서가 모두 읽힌 상태, `missing`은 필수지침 폴더에 검색 가능한 문서가 없는 상태, `incomplete`는 기본 지침 누락 또는 일부 읽기 오류·크기 제한 초과 상태다. 불완전한 경우에도 일반 검색 결과는 제공되며, AI는 프로젝트 변경 전에 지침을 확인하도록 안내받는다.
+
+필수 지침은 최대 8개, 합계 8,000자까지 원문을 제공한다. 한도 초과나 오류가 있는 문서는 `unavailable`에 표시하며 원문을 임의로 자르지 않는다. MCP의 일반 검색 결과에서는 필수 지침을 별도로 제외해 중복 전송을 줄인다. GUI와 CLI의 일반 검색 동작은 유지된다.
+
+MCP 서버 지침은 매 프로젝트 작업에서 필수 지침을 확인하도록 요청한다. AI 클라이언트가 MCP를 호출하지 않는 경우까지 강제할 수는 없다. 앱을 완전히 재시작한 뒤 지원 클라이언트에서 도구 목록을 새로 고치거나 필요 시 기존 연결을 재등록한다.
 
 ## 외부에서 사용하기
 
