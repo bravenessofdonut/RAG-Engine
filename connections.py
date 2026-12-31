@@ -4,7 +4,10 @@ import json
 import platform
 import re
 
-from PySide6.QtCore import QTimer
+from project_target import REPO, APP, DEFAULT
+from PySide6.QtCore import QTimer, QSettings
+from PySide6.QtWidgets import QCheckBox, QMessageBox
+import hashlib
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFormLayout,
                                QLabel, QLineEdit, QPushButton, QHBoxLayout, QVBoxLayout, QWidget)
 from mcp_bridge import Endpoint
@@ -27,7 +30,8 @@ class Settings(QDialog):
         self.setMinimumWidth(480)
         form = QFormLayout(self)
         form.addRow(QLabel(f"{platform.system()} · {platform.machine()}   /   ngrok + GitHub OAuth"))
-        form.addRow(QLabel("본인의 ngrok 개발 도메인과 GitHub OAuth 앱을 사용하세요."))
+        form.addRow(QLabel("GitHub OAuth 콜백 주소 · 입력한 도메인 뒤에 /rag/auth/callback"))
+        self.removed = False
         self.inputs = {}
         for name, label in [("origin", "ngrok HTTPS 주소"), ("token", "ngrok Authtoken"),
                             ("login", "허용할 GitHub 아이디"), ("client", "OAuth Client ID"),
@@ -58,6 +62,7 @@ class Settings(QDialog):
         try:
             if credentials():
                 vault().delete_password("HyojaRAG", "remote-v1")
+            self.removed = True
             self.reject()
         except Exception:
             self.info.setText("삭제 실패 · 시스템 자격 증명 저장소를 확인하세요.")
@@ -113,27 +118,111 @@ class Connections(QWidget):
             layout.addLayout(line)
             self.buttons.append(button)
             self.urls.append(field)
-        self.note = QLabel("읽기 전용 · 문서 동기화 후 필요한 연결을 시작하세요.")
+        self.note = QLabel("원격 MCP 경로 · /rag/mcp")
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
+        self.prefs = QSettings("HyojaRAG", APP)
+        project = hashlib.sha256(REPO.casefold().encode()).hexdigest()
+        self.key = "projects/" + project + "/"
+        self.local_pref = "startLocal" if REPO == DEFAULT else self.key + "startLocal"
+        self.auto_local = QCheckBox("앱 실행 시 로컬 MCP 시작")
+        self.auto_remote = QCheckBox("앱 실행 시 ngrok 시작")
+        self.auto_local.setChecked(self.prefs.value(self.local_pref, False, type=bool))
+        self.auto_remote.setChecked(self.prefs.value(self.key+"startRemote", False, type=bool))
+        self.auto_local.toggled.connect(self.set_local)
+        self.auto_remote.toggled.connect(self.set_remote)
+        self.pending = [i for i, box in enumerate((self.auto_local, self.auto_remote))
+                        if box.isChecked()]
+        self.in_dialog = False
+        self.started_ui = False
+        self.errors = []
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poll)
         self.timer.start(250)
         self.poll()
+        self.started_ui = True
+
+    def set_local(self, enabled):
+        self.prefs.setValue(self.local_pref, enabled)
+        if not enabled and 0 in self.pending:
+            self.pending.remove(0)
+
+    def identity(self, data):
+        public = [APP, REPO, data["origin"], data["login"], data["client"]]
+        return hashlib.sha256(json.dumps(public).encode()).hexdigest()
+
+    def reset_remote(self):
+        self.prefs.remove(self.key+"approved")
+        self.auto_remote.setChecked(False)
+        self.prefs.setValue(self.key+"startRemote", False)
+        if 1 in self.pending:
+            self.pending.remove(1)
+
+    def approve(self, data, automatic=False):
+        marker = self.identity(data)
+        if self.prefs.value(self.key+"approved", "") == marker:
+            return True
+        if automatic:
+            self.reset_remote()
+            self.note.setText("원격 설정 변경 · ngrok 자동 시작을 다시 선택하세요.")
+            return False
+        self.in_dialog = True
+        try:
+            answer = QMessageBox.question(self, "원격 접근 허용",
+                f'{REPO} · {data["login"]} 계정의 문서 조회을 허용할까요?\n'
+                f'{data["origin"]}\n이 설정에 대한 승인을 기억합니다.',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        finally:
+            self.in_dialog = False
+        if answer != QMessageBox.Yes:
+            return False
+        self.prefs.setValue(self.key+"approved", marker)
+        return True
+
+    def set_remote(self, enabled):
+        if enabled:
+            try:
+                data = credentials()
+                if not data:
+                    self.note.setText("원격 설정을 저장한 다음 자동 시작을 선택하세요.")
+                enabled = bool(data) and self.approve(data)
+            except Exception:
+                self.note.setText("원격 설정을 읽지 못했습니다. 자격 증명 저장소를 확인하세요.")
+                enabled = False
+        if not enabled:
+            if 1 in self.pending:
+                self.pending.remove(1)
+            self.auto_remote.blockSignals(True)
+            self.auto_remote.setChecked(False)
+            self.auto_remote.blockSignals(False)
+        self.prefs.setValue(self.key+"startRemote", enabled)
 
     def configure(self):
+        self.in_dialog = True
         dialog = Settings(self)
-        if dialog.exec():
-            self.note.setText("저장 완료 · ngrok 시작 후 원격 주소를 복사하세요.")
-        dialog.deleteLater()
+        try:
+            saved = dialog.exec()
+            if saved or dialog.removed:
+                self.reset_remote()
+                self.note.setText("원격 설정 저장 완료 · 자동 시작은 다시 선택하세요."
+                                  if saved else "원격 설정과 자동 시작 승인을 삭제했습니다.")
+        finally:
+            self.in_dialog = False
+            dialog.deleteLater()
 
     def copy(self, i):
         if self.ends[i].url:
             QApplication.clipboard().setText(self.ends[i].url)
             self.note.setText("MCP 주소를 복사했습니다.")
 
-    def toggle(self, i):
-        if self.task:
+    def toggle(self, i, automatic=False):
+        if self.task or self.in_dialog:
+            return
+        if not automatic:
+            self.errors.clear()
+            if i in self.pending:
+                self.pending.remove(i)
+        if automatic and self.ends[i].url:
             return
         endpoint = self.ends[i]
         self.index = i
@@ -148,7 +237,13 @@ class Connections(QWidget):
                     self.note.setText("자격 증명 저장소를 확인하세요.")
                     return
                 if not data:
-                    self.configure()
+                    if automatic:
+                        self.reset_remote()
+                        self.note.setText("ngrok 자동 시작 중지 · 원격 설정을 저장하세요.")
+                    else:
+                        self.configure()
+                    return
+                if not self.approve(data, automatic):
                     return
             self.task = self.pool.submit(endpoint.start, data)
         self.note.setText("연결 상태 변경 중…")
@@ -158,12 +253,21 @@ class Connections(QWidget):
         if self.task and self.task.done():
             try:
                 url = self.task.result()
-                self.note.setText("서버 시작 · 실제 연결은 AI에서 확인하세요." if url else "연결 중지됨")
+                self.note.setText("서버 시작 · 클라이언트에서 연결을 확인하세요." if url else "연결 중지됨")
             except Exception as exc:
                 hint = ("ngrok 설치 지원 OS, 토큰, 도메인 및 OAuth 설정 확인"
                         if self.index else "의존성과 8765 포트 사용 여부 확인")
-                self.note.setText(f"연결 변경 실패 ({type(exc).__name__}) · {hint}")
+                error = str(exc) if isinstance(exc, RuntimeError) else f"연결 변경 실패 ({type(exc).__name__}) · {hint}"
+                self.errors.append(("ngrok" if self.index else "로컬 MCP") + " · " + error)
             self.task = None
+            if self.errors:
+                self.note.setText(" / ".join(self.errors))
+        remote = self.ends[1]
+        if not self.task and remote.url and (
+                not remote.lease or not remote.lease.alive or not remote.thread.is_alive()):
+            self.index = 1
+            self.task = self.pool.submit(remote.stop)
+            self.note.setText("원격 연결이 끊어졌습니다. 다시 시작하세요.")
         for i, end in enumerate(self.ends):
             if self.urls[i].text() != end.url:
                 self.urls[i].setText(end.url)
@@ -171,7 +275,13 @@ class Connections(QWidget):
             self.buttons[i].setEnabled(not self.task and (bool(end.url) or self.owner.ready))
         self.config.setEnabled(not self.task and not self.ends[1].url)
 
+        if (self.started_ui and self.pending and not self.task and not self.in_dialog
+                and self.owner.ready and not getattr(self.owner, "closing", False)
+                and QApplication.activeModalWidget() is None):
+            self.toggle(self.pending.pop(0), automatic=True)
+
     def shutdown(self):
+        self.pending.clear()
         self.timer.stop()
         for end in reversed(self.ends):
             self.pool.submit(end.stop)

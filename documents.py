@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess
 from markdown_it import MarkdownIt
 
-URL = "https://github.com/bravenessofdonut/HyojaRAG.git"
+from project_target import URL
 
 
 def git(folder, *args):

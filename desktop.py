@@ -4,6 +4,9 @@ from contextlib import ExitStack
 from html import escape
 from queue import Empty, SimpleQueue
 import sys
+import time
+from mcp_activity import Activity
+from pathlib import Path
 
 from filelock import FileLock, Timeout
 from PySide6.QtCore import Qt, QTimer
@@ -11,10 +14,13 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QTabWidget, QHBoxLayout,
                                QPushButton, QTextBrowser, QVBoxLayout, QWidget)
 
 from documents import sync
+from project_target import REPO, WEB, choose, data_root
 from encoder import Encoder
 from engine import Engine
 from rag import default_home
 from connections import Connections
+from settings_window import SettingsWindow
+from reader_help import add_help_button
 from mcp_bridge import IndexedRevision, matching_path, read
 
 
@@ -23,10 +29,13 @@ class Library:
         self.stack = ExitStack()
         self.engine = None
         self.messages = SimpleQueue()
+        self.activity = SimpleQueue()
+        self.check_error = ""
+        self.last_ready_commit = None
 
-    def refresh(self):
+    def refresh(self, background=False):
         base = default_home()
-        home = base / "main"
+        home = data_root(base) / "main"
         home.mkdir(parents=True, exist_ok=True)
         if self.engine is None:
             try:
@@ -40,14 +49,19 @@ class Library:
                 self.stack.close()
                 raise
         db = self.engine
+        self.check_error = ""
         self.messages.put("GitHub에서 문서 확인 중…")
         try:
             commit = sync(home / "repository")
+            if background and self.last_ready_commit==commit==db.state.get("commit") and db.state.get("version")==db.version:
+                return None
             self.messages.put("변경 문서 인덱싱 중…")
             added, removed = db.index(home / "repository", commit)
             note = f"동기화 완료   ·   신규/수정 {added}   ·   삭제 {removed}"
         except Exception as exc:
-            if not db.state or db.state.get("version") != db.version:
+            self.last_ready_commit = None
+            self.check_error = str(exc)[:220]
+            if background or not db.state or db.state.get("version") != db.version:
                 raise
             note = f"동기화 실패 · 저장된 자료 사용 중 ({exc})"
         count = len(db.active())
@@ -55,12 +69,14 @@ class Library:
         context = read(db, repo, "context")["required_context"]
         paths = sorted(db.state["files"])
         summary = f"{note}   ·   문서 {len(paths)}개   ·   {count}개 청크   ·   {db.state['commit'][:8]}"
+        if note.startswith("동기화 완료"):
+            self.last_ready_commit = db.state["commit"]
         return count, summary, paths, context
 
     def original(self, path):
         state = self.engine.state
         name = matching_path(state["files"], path)
-        repo = default_home() / "main/repository"
+        repo = data_root(default_home()) / "main/repository"
         return IndexedRevision(repo, state["commit"]).text(name)
 
     def find(self, query):
@@ -70,22 +86,30 @@ class Library:
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("HyojaRAG · 문서 검색")
+        self.setWindowTitle("HyojaRAG · " + REPO)
         self.resize(880, 690)
         self.setMinimumSize(600, 540)
         self.library = Library()
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.job = None
+        self.syncing = False
         self.ready = self.closing = False
         self.summary = ""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(26, 24, 26, 22)
-        layout.setSpacing(14)
+        layout.setSpacing(10)
         header = QHBoxLayout()
         title = QLabel("HyojaRAG")
         title.setStyleSheet("font-size:24px;font-weight:700;color:#143e38")
         header.addWidget(title)
         header.addStretch()
+        target = QPushButton("저장소 변경")
+        target.setToolTip(WEB)
+        target.clicked.connect(lambda: choose(self))
+        add_help_button(self, header, "HyojaRAG")
+        self.settings_button = QPushButton("설정")
+        header.addWidget(self.settings_button)
+        header.addWidget(target)
         self.refresh = QPushButton("문서 동기화")
         self.refresh.clicked.connect(self.update_index)
         header.addWidget(self.refresh)
@@ -94,8 +118,16 @@ class Window(QWidget):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        self.connections = Connections(self, default_home())
-        layout.addWidget(self.connections)
+        line = QHBoxLayout()
+        self.sync_info = QLabel()
+        self.sync_info.setStyleSheet("color:#507169;font-size:12px")
+        line.addWidget(self.sync_info)
+        line.addStretch()
+        self.recent = QLabel()
+        self.recent.setStyleSheet("color:#006858;font-size:12px")
+        line.addWidget(self.recent)
+        layout.addLayout(line)
+        self.connections = Connections(self, data_root(default_home()))
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 1)
         search_page = QWidget()
@@ -134,12 +166,14 @@ class Window(QWidget):
         self.original.setPlaceholderText("인덱싱한 문서를 선택하면 원문이 표시됩니다.")
         docs_layout.addWidget(self.original, 1)
         self.tabs.addTab(docs_page, "전체 문서")
+        self.activity = Activity()
+        self.tabs.addTab(self.activity, "AI 활동")
         self.preview = None
         self.preview_ok = False
         self.search_count = 0
         self.policy_count = 0
         footer = QHBoxLayout()
-        self.caption = QLabel("HyojaRAG / main")
+        self.caption = QLabel(REPO + " / main")
         footer.addWidget(self.caption)
         footer.addStretch()
         self.copy = QPushButton("결과 복사")
@@ -150,6 +184,10 @@ class Window(QWidget):
         self.quit.clicked.connect(self.close)
         footer.addWidget(self.quit)
         layout.addLayout(footer)
+        self.settings_window = SettingsWindow(self, self.connections)
+        self.settings_button.clicked.connect(self.settings_window.present)
+        self.activity.detail.textChanged.connect(self.update_footer)
+        self.activity.rows.model().modelReset.connect(self.recent.clear)
         self.tabs.currentChanged.connect(self.change_page)
         self.paths.currentIndexChanged.connect(self.load_original)
         self.setStyleSheet("""
@@ -165,9 +203,21 @@ class Window(QWidget):
             QPushButton:hover {background:#e1efeb}
             QPushButton#primary {background:#006858; color:white; padding:10px 23px}
             QPushButton:disabled, QPushButton#primary:disabled {background:#e6ebe9;color:#788985}
-        """)
+        QCheckBox {spacing:7px; color:#203a35}
+        QCheckBox::indicator {width:16px;height:16px;border-radius:4px;
+            background-color:white;border:1px solid #829995}
+        QCheckBox::indicator:checked {background-color:#09695e;border:1px solid #09695e;
+            image:url("__CHECKMARK__")}
+        QCheckBox::indicator:focus {border:1px solid #0b9285}
+        """.replace("__CHECKMARK__",Path(__file__).with_name("checkmark.svg").resolve().as_posix()))
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poll)
+        self.background = False
+        self.last_check = "아직 없음"
+        self.check_message = ""
+        self.deadline = None
+        self.settings_window.auto_sync.toggled.connect(self.schedule_sync)
+        self.schedule_sync(self.settings_window.auto_sync.isChecked())
         self.timer.start(100)
         self.update_index()
 
@@ -178,9 +228,16 @@ class Window(QWidget):
 
     def update_footer(self):
         tab = self.tabs.currentIndex()
+        if tab == 3:
+            self.activity.unseen = 0
+            self.tabs.setTabText(3, "AI 활동")
+            self.caption.setText("현재 실행 중의 MCP 응답 기록")
+            self.copy.setText("기록 복사")
+            self.copy.setEnabled(bool(self.activity.detail.toPlainText()))
+            return
         self.copy.setText(("결과 복사", "지침 복사", "원문 복사")[tab])
         self.copy.setEnabled(bool((self.search_count, self.policy_count, self.preview_ok)[tab]))
-        self.caption.setText((f"관련 문서 {self.search_count}건" if self.search_count else "HyojaRAG / main",
+        self.caption.setText((f"관련 문서 {self.search_count}건" if self.search_count else REPO + " / main",
                               f"전달 가능한 지침 {self.policy_count}건",
                               f"인덱싱된 문서 {self.paths.count()}건")[tab])
 
@@ -238,12 +295,51 @@ class Window(QWidget):
     def begin(self, action, *args):
         self.results.clear()
         self.search_count = 0
-        self.caption.setText("HyojaRAG / main")
+        self.caption.setText(REPO + " / main")
         for item in (self.go, self.refresh, self.question, self.copy):
             item.setEnabled(False)
         self.syncing = not args
         self.status.setText("동기화 준비 중…" if self.syncing else "검색 중…")
         self.job = self.pool.submit(action, *args)
+
+    def schedule_sync(self, enabled):
+        self.deadline = time.time() + 90 if enabled else None
+
+    def tick(self):
+        for _ in range(12):
+            try:
+                event = self.library.activity.get_nowait()
+            except Empty:
+                break
+            label = self.activity.add(event, self.tabs.currentIndex()==3)
+            self.recent.setText(label)
+            if self.activity.unseen:
+                self.tabs.setTabText(3, f"AI 활동 ({self.activity.unseen})")
+        now = time.time()
+        if self.deadline is None:
+            state = "자동 확인 꺼짐"
+        elif self.job and self.syncing:
+            state = "동기화 중"
+        elif now >= self.deadline:
+            state = "자동 확인 대기 중"
+            if not self.job and self.preview is None:
+                self.auto_refresh()
+        else:
+            state = f"다음 확인 {int(self.deadline-now)+1}초"
+        self.sync_info.setText(f"{self.last_check}  ·  {state}")
+        self.sync_info.setToolTip(self.check_message)
+
+    def auto_refresh(self):
+        if self.closing or self.job or self.preview is not None:
+            return
+        if not self.ready:
+            self.update_index()
+            self.background = True
+            return
+        self.syncing = self.background = True
+        self.refresh.setEnabled(False)
+        self.go.setEnabled(False)
+        self.job = self.pool.submit(self.library.refresh, True)
 
     def update_index(self):
         if not self.job:
@@ -264,6 +360,8 @@ class Window(QWidget):
 
     def poll(self):
         self.poll_preview()
+        if not self.closing:
+            self.tick()
         if self.closing and not self.job and self.preview is None:
             self.close()
             return
@@ -282,9 +380,32 @@ class Window(QWidget):
         if self.closing:
             self.close()
             return
+        background, self.background = self.background, False
+        if self.syncing:
+            stamp = time.strftime("%H:%M:%S")
+            source = "자동" if background else "일반"
+            self.schedule_sync(self.settings_window.auto_sync.isChecked())
+            self.last_check = f"{source} 확인 {stamp}"
+            self.check_message = ""
         try:
             result = job.result()
+            if background and result is None:
+                self.last_check += " · 변경 없음"
+                self.status.setText(self.summary)
+                self.refresh.setEnabled(True)
+                self.go.setEnabled(self.ready)
+                return
             if self.syncing:
+                if self.library.check_error:
+                    self.last_check = f"{source} 실패 {stamp} · 캐시 사용"
+                    self.check_message = self.library.check_error
+                elif background:
+                    self.last_check += " · 갱신 완료"
+                if background:
+                    self.results.clear()
+                    self.search_count = 0
+                    self.preview_ok = False
+                    self.original.clear()
                 count, self.summary, paths, context = result
                 self.show_context(paths, context)
                 self.ready = bool(count)
@@ -297,6 +418,14 @@ class Window(QWidget):
             reason = ("다른 검색 창이나 CLI를 종료한 뒤 다시 시도하세요."
                       if isinstance(error, Timeout) else str(error))
             if self.syncing:
+                self.last_check = f"{source} 실패 {stamp}"
+                self.check_message = reason
+            if background:
+                self.status.setText("자동 동기화 실패 · 다음 주기에 재시도 · " + reason)
+                self.refresh.setEnabled(True)
+                self.go.setEnabled(self.ready)
+                return
+            if self.syncing:
                 self.paths.clear()
                 self.policy_status.setText("동기화 실패 · 필수 지침을 확인할 수 없습니다.")
                 self.tabs.setCurrentIndex(0)
@@ -306,7 +435,7 @@ class Window(QWidget):
         self.question.setEnabled(self.ready)
         self.go.setEnabled(self.ready)
         self.update_footer()
-        if self.tabs.currentIndex() == 0:
+        if not background and self.tabs.currentIndex() == 0:
             self.question.setFocus()
 
     def show_hits(self, hits):
@@ -321,11 +450,14 @@ class Window(QWidget):
         self.search_count = len(hits)
 
     def copy_results(self):
-        view = (self.results, self.policy, self.original)[self.tabs.currentIndex()]
+        view = (self.results, self.policy, self.original, self.activity.detail)[self.tabs.currentIndex()]
         QApplication.clipboard().setText(view.toPlainText())
         self.caption.setText("복사했습니다.")
 
     def closeEvent(self, event):
+        self.deadline = None
+        self.settings_button.setEnabled(False)
+        self.settings_window.hide()
         if self.job or self.preview is not None:
             self.closing = True
             self.tabs.setEnabled(False)
