@@ -1,185 +1,107 @@
 # HyojaRAG Engine
 
-효자손 프로젝트의 개발 문서를 검색하기 위한 로컬 RAG 엔진이다. 팀 문서는 GitHub에서 Markdown으로 관리하고, 각 팀원의 PC에 문서와 벡터 인덱스를 저장한다. 데스크톱 앱에서 직접 검색하거나 MCP를 연결해 ChatGPT 등의 AI가 프로젝트 문서를 참고할 수 있다.
+GitHub에 모아 둔 팀 문서를 내 컴퓨터에서 검색하고 AI에 근거와 작업 규칙을 전달한다. 검색창은 관련 문단과 경로를 보여 준다. 답변은 연결된 AI가 작성한다. 다섯 MCP 도구는 문서와 PR을 변경할 수 없다.
 
-- 문서 저장소: [HyojaRAG](https://github.com/bravenessofdonut/HyojaRAG)
-- 엔진 저장소: [RAG-Engine](https://github.com/bravenessofdonut/RAG-Engine)
+**처음 사용할 때**
 
-## Architecture
+1. Python 3.12와 Git을 준비한다. macOS에서는 `HyojaRAG.command`, Windows에서는 `HyojaRAG.cmd`를 연다.
+2. 상단 **저장소 변경**에서 문서 저장소를 확인한다. 기본 저장소는 `bravenessofdonut/HyojaRAG`다. 저장소를 바꿨다면 다시 실행한다.
+3. 동기화가 끝나면 **필수 지침**에서 상태를 확인한다. **전체 문서**에서 경로를 찾거나 **검색**에 질문을 쓴다. 직접 검색할 때는 MCP를 켤 필요가 없다.
+4. AI에서 쓰려면 **설정**에서 연결 방식을 선택한다. 상단 **?** 또는 F1로 이 설명을 다시 열 수 있다.
 
-```mermaid
-flowchart TD
-    GitHub["GitHub · HyojaRAG"]
-    Web["웹 AI · ChatGPT"]
-    Client["로컬 MCP 클라이언트"]
-    Tunnel["ngrok · HTTPS"]
+**예시 질문** · “카페 화면에서 메뉴를 불러올 때 domain과 presentation이 각각 어디까지 담당해? 적용 규칙과 근거 경로도 알려줘.”
 
-    subgraph PC["팀원 PC · macOS / Windows"]
-        Repo["로컬 Markdown 문서"]
-        GUI["데스크톱 앱 / CLI"]
-        Remote["원격 MCP · GitHub OAuth"]
-        Local["로컬 MCP"]
-        Engine["RAG Engine"]
-        Embed["E5 임베딩 모델 · ONNX Runtime"]
-        DB[("Qdrant Local")]
-
-        Repo --> Engine
-        GUI <--> Engine
-        Remote <--> Engine
-        Local <--> Engine
-        Engine <--> Embed
-        Engine <--> DB
-    end
-
-    GitHub -->|Git 동기화| Repo
-    Web <-->|MCP| Tunnel
-    Tunnel <--> Remote
-    Client <-->|MCP| Local
-```
-
-GitHub를 문서의 원본 저장소로 사용한다. 임베딩과 검색은 각 PC에서 수행하며, 별도의 백엔드 서버나 벡터 DB 서버를 운영할 필요가 없다. 웹 AI를 사용할 때는 ngrok을 통해 로컬 MCP 서버에 연결한다. 답변 생성은 연결된 AI가 담당한다.
-
-### 문서 동기화
+## 문서가 검색되는 과정
 
 ```mermaid
 flowchart TD
-    Start["앱 실행 / 문서 동기화"] --> Git["Git clone 또는 fast-forward 갱신"]
-    Git --> Check["파일 경로·해시·인덱스 버전 비교"]
-    Check -->|신규·수정| Chunk["Markdown 제목 단위 분할 및 토큰 청킹"]
-    Chunk --> Emb["E5 임베딩 · 384차원"]
-    Emb --> Upsert["Qdrant에 벡터와 원문 저장"]
-    Check -->|변경 없음| Reuse["기존 벡터 재사용"]
-    Upsert --> Index["index.json 갱신"]
-    Reuse --> Index
-    Index --> Clean["삭제·교체된 벡터 정리"]
+  G["GitHub main"] --> S["변경 파일 확인"]
+  S --> C["제목과 본문 단위로 분할"]
+  C --> E["E5 문서 임베딩"]
+  E --> D[("로컬 Qdrant")]
+  Q["질문"] --> V["E5 질문 임베딩"]
+  V --> D
+  D --> R["벡터 순위와 문자열 순위 결합"]
+  Q --> R
+  R --> A["관련 문단과 경로"]
+  S --> F["커밋 기준 원문과 규칙"]
+  F --> M["MCP 응답"]
+  A --> M
 ```
 
-최초 실행 시 문서 저장소를 복제하고 검색 인덱스를 생성한다. 이후에는 파일의 내용 해시와 인덱스 버전을 확인해 변경된 문서만 다시 임베딩한다. Git 동기화에 실패하면 기존 정상 인덱스로 검색할 수 있다.
+1. 앱은 main의 Markdown 파일을 로컬로 가져온다. 새 파일과 내용이 바뀐 파일을 색인하고 삭제된 문서의 검색 항목을 정리한다.
+2. 제목을 따라 본문을 최대 368토큰으로 나누고 인접한 조각을 32토큰씩 겹친다. 이 조각 하나가 화면에 표시되는 **청크**다.
+3. 다국어 E5 모델로 문단과 질문을 각각 384개 숫자로 변환한다. Qdrant에서 질문과 가까운 문단을 찾고 문자열 검색 순위와 합친다. 파일별로 가장 높은 문단을 보여 준다. 유사도 0.9가 정답 확률 90%를 뜻하지는 않는다.
+4. 필수 지침과 작업 규칙은 색인한 커밋의 원문에서 경로로 읽는다. 검색 순위가 낮아도 해당 범위의 규칙은 조회할 수 있다.
 
-### 검색
+## MCP 도구 5개
 
-```mermaid
-flowchart TD
-    Query["자연어 질문"] --> Encode["E5 쿼리 임베딩"]
-    Query --> Keywords["파일 경로·제목·본문 키워드 검색"]
-    Encode --> Vector["Qdrant 코사인 유사도 검색"]
-    Vector --> Rank["순위 결합 · RRF"]
-    Keywords --> Rank
-    Rank --> Result["문서별 상위 청크 반환"]
+MCP는 AI가 앱의 기능을 호출하는 인터페이스다. 응답의 `repository`와 `commit`으로 근거가 어느 저장소의 어느 시점인지 확인한다.
+
+### get_required_context · 공통 지침
+
+입력 없이 호출한다. `필수지침/프로젝트-공통-지침.md`와 같은 폴더의 지침을 읽는다. 다른 도구에도 `required_context`가 포함된다. 최대 8개, 본문 합계 8,000자다. `missing`이나 `incomplete`면 `unavailable`에서 빠진 파일을 확인한다.
+
+### get_rules · 작업 범위별 규칙
+
+`category`는 기본값이 개발이다. `modules`에는 변경할 모듈을 모두 넣는다. 한 번에 최대 12개다. `expected_paths`는 필요한 경로, `rules`는 일반 규칙 본문, `required_context`는 필수 지침이다. 검색만 호출하면 모듈 규칙 전체를 확인할 수 없다. 효자손에서 요구사항은 `기획/요구사항`, 의사결정은 `회의록/의사결정`을 지정하면 하위 지침과 상위 분류의 지침을 함께 읽는다.
+
+### search_knowledge · 관련 문단
+
+`query`에 질문을 넣는다. `limit`은 기본 5건, 최소 1건, 최대 8건이다. `module`을 지정하면 해당 모듈 문서로 좁힌다. 공통 설계까지 찾을 때는 모듈 제한을 풀고 검색한다. `results`에 경로, 제목, 발췌, 유사도와 규칙 검토 상태가 담긴다.
+
+### list_documents · 경로 목록
+
+`offset`은 0부터 시작한다. 한 번에 최대 50개 경로를 반환한다. 전체 개수인 `total`이 50보다 크면 다음 호출에서 50부터 이어 읽는다.
+
+### get_document · 원문
+
+목록이나 검색 결과의 `path`를 그대로 사용한다. `offset`부터 최대 10,000자를 반환한다. 전체 길이 `length`에 못 미치면 읽은 글자 수만큼 이동해 계속 읽는다.
+
+## 규칙 조합 예시
+
+AI가 두 모듈을 함께 수정할 때 다음 입력으로 `get_rules`를 호출한다.
+
+```json
+{"category":"개발","modules":[":domain",":presentation"]}
 ```
 
-Markdown의 제목 구조를 유지하면서 본문을 최대 368토큰 단위로 분할한다. 청크 간에는 32토큰이 겹치도록 구성한다. 다국어 E5 모델을 사용해 문서와 질문을 같은 벡터 공간에 표현한다.
+효자손 문서의 경우 아래 범위를 합치고 겹치는 경로는 한 번만 읽는다.
 
-의미 검색 결과와 키워드 검색 결과는 Reciprocal Rank Fusion(RRF)으로 결합한다. 같은 키워드가 반복 등장해도 키워드 가중치가 증가하지 않으며, 파일별로 가장 높은 순위의 청크를 반환한다. MCP 응답에는 원문, 문서 경로, Git 커밋 정보가 포함된다.
+- 공통 기준 — 프로젝트 공통 지침과 문서 관리 규칙
+- 개발 — 개발 카테고리 지침과 해당 상위 폴더의 세부 규칙
+- 개발/아키텍처 — 카테고리 지침과 세부 규칙
+- 개발/모듈 — domain과 presentation 각각의 세부 규칙
 
-## Tech Stack
+`status`가 `ready`이고 누락이 없는지 확인한다. 규칙 원문을 읽을 수 있다는 뜻이다. 기존 문서에 표시된 **재검토 필요**는 작성 기준과 현재 규칙을 비교해 검토할 부분이 있다는 뜻이다. 해당 내용이 틀렸다고 단정하지 않는다.
 
-| 구성 | 기술 |
-| --- | --- |
-| Language | Python 3.12 |
-| Document storage | Git, GitHub, Markdown |
-| Embedding | multilingual-e5-small, ONNX Runtime |
-| Vector database | Qdrant Local |
-| Retrieval | Cosine similarity, keyword matching, RRF |
-| Desktop | PySide6 |
-| MCP | FastMCP, Streamable HTTP |
-| Remote access | ngrok, GitHub OAuth |
+## 동기화와 AI 활동
 
-## Getting Started
+- **문서 동기화**는 지금 main을 확인한다. 설정에서 자동 동기화를 켜면 작업 완료 후 90초를 기준으로 다시 확인한다. 검색 중이면 작업이 끝난 뒤 진행한다.
+- **자동 확인**의 시각이 바뀌고 다음 확인 시간이 다시 늘어나면 주기적으로 확인 중이다. **변경 없음**은 확인한 커밋이 같다는 뜻이다. 실패하면 상태 줄에 마우스를 올려 오류를 확인한다.
+- **AI 활동**에서 호출 시각, 로컬·원격 구분, 검색 질문과 반환 내용을 확인한다. 이 기록은 앱이 보낸 응답이다. AI가 최종 답변에서 어떤 문장을 인용했는지는 AI 대화에서 확인한다.
+- 화면에는 이번 실행 중 최근 100건만 남고 긴 응답은 잘릴 수 있다. **기록 지우기**는 화면의 기록을 비운다. 연결된 AI 서비스의 대화 기록은 별도로 관리된다.
 
-Python 3.12와 Git을 설치한 후 엔진 저장소를 내려받는다.
+## 연결과 문제 해결
 
-```bash
-git clone https://github.com/bravenessofdonut/RAG-Engine.git
-cd RAG-Engine
-```
+- 같은 컴퓨터에서 사용할 때는 설정에서 로컬 MCP를 시작하고 표시된 주소를 복사한다. 기본 주소는 `http://127.0.0.1:8765/mcp`다. 신뢰할 수 있는 컴퓨터에서만 실행한다.
+- 원격에서는 설정에서 ngrok과 GitHub OAuth를 구성하고 ngrok을 시작한다. 앱이 표시한 HTTPS 주소 전체를 복사하고 AI에서 OAuth로 연결한다. 공유 도메인에서 검색 주소는 `/rag/mcp`, 문방사우 주소는 `/writer/mcp`로 끝난다. 두 앱은 따로 실행할 수 있다.
+- 도구가 5개보다 적으면 앱을 재시작한 뒤 AI 연결의 도구 목록을 새로고침한다. 검색 결과가 예상과 다르면 저장소와 커밋을 먼저 대조한다. 필수 지침이 빠졌다면 경로와 본문 분량을 확인한다.
 
-### macOS
+## 실행과 코드 위치
 
-```bash
-bash run.sh --gui
-```
+macOS에서 `bash run.sh --gui`, Windows에서 `.\run.cmd --gui`로도 실행할 수 있다. 바탕화면 바로가기는 macOS에서 `python3.12 shortcut.py`, Windows에서 `py -3.12 shortcut.py`로 만든다.
 
-또는 `HyojaRAG.command`를 실행한다. 바탕화면 바로가기는 `python3.12 shortcut.py`로 생성할 수 있다.
+GUI를 종료한 뒤 macOS에서는 `bash run.sh`, Windows에서는 `.\run.cmd`로 터미널 검색을 시작한다. 오프라인 검색은 `--offline`, 예제는 `--demo`, 테스트는 `--test`를 붙인다. 검색을 끝낼 때는 `/q`를 입력한다.
 
-### Windows
+- `documents.py`에서 Git 동기화와 문서 분할을, `encoder.py`와 `engine.py`에서 임베딩과 검색을 확인한다.
+- `policy.py`는 작업 범위와 적용 규칙을 계산한다. `mcp_bridge.py`는 원문과 검색 결과를 MCP 응답으로 묶는다.
+- `desktop.py`는 화면과 동기화 주기를 관리한다. `mcp_activity.py`는 AI 활동을 표시한다.
 
-```powershell
-.\run.cmd --gui
-```
+기본 데이터 위치는 macOS의 `~/Library/Application Support/HyojaRAG`, Windows의 `%LOCALAPPDATA%\HyojaRAG`다. 저장소별 데이터에서 `main/repository`는 문서 복제본, `main/vectors`는 벡터 DB, `main/index.json`은 커밋과 검색 항목의 대응 정보다. 문서를 수정하려면 원본 저장소에 변경안을 제출한다.
 
-또는 `HyojaRAG.cmd`를 실행한다. 바탕화면 바로가기는 `py -3.12 shortcut.py`로 생성할 수 있다. Windows의 ngrok 자동 설치는 x64 환경을 대상으로 한다.
+## 저장소별 분류 설정
 
-앱이 실행되면 문서 동기화가 시작된다. 완료 후 질문을 입력하면 관련 문서의 경로와 본문을 확인할 수 있다. 바로가기 설치는 [SHORTCUT.md](SHORTCUT.md)를 참고한다.
+문서 저장소의 `문서관리/분류-설정.json`은 첫 관리 PR에 포함된다. main에 머지하고 동기화하면 해당 커밋에서 읽는다. 설정이 없는 저장소는 기존 폴더 규칙을 따른다. 두 앱을 함께 실행할 필요는 없다.
 
-## MCP
-
-| 연결 | 주소 | 인증 |
-| --- | --- | --- |
-| 로컬 MCP | `http://127.0.0.1:8765/mcp` | 없음 (동일 PC에서만 사용) |
-| 원격 MCP | `https://<ngrok-domain>/mcp` | GitHub OAuth |
-
-원격 연결은 데스크톱 앱의 **원격 설정**에서 ngrok과 GitHub OAuth 정보를 등록한 후 **ngrok 시작**으로 연다. 복사한 주소를 원격 MCP를 지원하는 AI 서비스에 등록한다.
-
-| Tool | 기능 |
-| --- | --- |
-| `get_required_context` | 필수 프로젝트 지침 조회 |
-| `search_knowledge` | 자연어로 관련 문서 검색 및 필수 지침 반환 |
-| `list_documents` | 인덱싱된 문서 목록 조회 |
-| `get_document` | 문서 경로를 지정해 원문 조회 |
-
-`필수지침/`의 마크다운은 검색 순위와 관계없이 모든 MCP 조회 응답의 `required_context`에 포함된다. 지침과 검색 결과는 같은 인덱스 커밋을 기준으로 반환한다. AI 클라이언트 자체의 도구 호출을 강제할 수는 없다.
-
-MCP 도구는 읽기 전용으로 제공된다. 원격 요청은 설정한 GitHub 계정에만 허용하며, 자격 증명은 OS의 자격 증명 저장소에 보관한다. 프로그램과 터널이 실행 중일 때 외부에서 접속할 수 있다.
-
-서비스별 연결 방법과 인증 설정은 [MCP.md](MCP.md)를 참고한다.
-
-## Document Management
-
-문서를 추가하거나 수정할 때는 [HyojaRAG 문서 저장소](https://github.com/bravenessofdonut/HyojaRAG)에 UTF-8 Markdown 파일을 커밋하고 push한다. 팀원은 데스크톱 앱의 **문서 동기화** 버튼을 눌러 최신 내용을 반영한다.
-
-로컬 데이터는 다음 위치에 저장한다.
-
-| OS | 경로 |
-| --- | --- |
-| macOS | `~/Library/Application Support/HyojaRAG` |
-| Windows | `%LOCALAPPDATA%\HyojaRAG` |
-
-- `main/repository/` — 문서 저장소의 로컬 복제본
-- `main/vectors/` — Qdrant 벡터 DB
-- `main/index.json` — 문서 해시, 청크 ID, 커밋 정보
-- `models/` — 로컬 임베딩 모델
-
-## Repository Structure
-
-```text
-RAG-Engine/
-├── documents.py     # Git 동기화, Markdown 파싱 및 청킹
-├── encoder.py       # E5 임베딩
-├── engine.py        # 벡터 인덱싱 및 검색
-├── rag.py           # CLI
-├── desktop.py       # 데스크톱 검색 UI
-├── mcp_bridge.py    # MCP 서버 및 도구
-├── connections.py   # 로컬·원격 연결 관리
-├── shortcut.py      # OS별 바탕화면 바로가기
-├── tests/           # 테스트 및 예제 문서
-├── MCP.md
-└── SHORTCUT.md
-```
-
-## CLI
-
-GUI를 종료한 상태에서 실행한다.
-
-| 기능 | macOS | Windows |
-| --- | --- | --- |
-| 문서 검색 | `bash run.sh` | `.\run.cmd` |
-| 예제 문서 검색 | `bash run.sh --demo` | `.\run.cmd --demo` |
-| 오프라인 검색 | `bash run.sh --offline` | `.\run.cmd --offline` |
-| 테스트 | `bash run.sh --test` | `.\run.cmd --test` |
-
-검색 세션은 `/q`로 종료한다.
-
-## 구현 현황
-
-macOS 데스크톱 앱과 ngrok을 통한 ChatGPT 원격 MCP 연결, 문서 목록 조회 및 자연어 검색을 확인했다. Windows 환경과 다른 AI 클라이언트의 호환성, 검색 품질 평가는 추가 검증이 필요하다.
+버전 1에서 categories는 분류 경로, dated는 날짜 제목이 필요한 분류, include는 특정 분류에서 공통으로 읽을 다른 분류 목록이다. 각 분류는 상위 카테고리 지침도 읽는다. 분류 이름을 바꿀 때 연결된 적용 범위도 함께 옮긴다. 설정은 검색 문서로 색인하지 않는다.

@@ -6,6 +6,7 @@ import sys
 
 from filelock import FileLock, Timeout
 from documents import sync
+from project_target import data_root
 from encoder import Encoder
 from engine import Engine
 
@@ -18,7 +19,7 @@ def default_home():
 
 def run(args):
     base = args.home.expanduser().resolve()
-    home = base / ("demo" if args.demo else "main")
+    home = base / "demo" if args.demo else data_root(base) / "main"
     home.mkdir(parents=True, exist_ok=True)
     with FileLock(str(home / "write.lock"), timeout=0):
         source, commit = None, None
