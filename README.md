@@ -44,7 +44,7 @@ MCP는 AI가 앱의 기능을 호출하는 인터페이스다. 응답의 `reposi
 
 ### get_rules · 작업 범위별 규칙
 
-`category`는 기본값이 개발이다. `modules`에는 변경할 모듈을 모두 넣는다. 한 번에 최대 12개다. `expected_paths`는 필요한 경로, `rules`는 일반 규칙 본문, `required_context`는 필수 지침이다. 검색만 호출하면 모듈 규칙 전체를 확인할 수 없다.
+`category`는 기본값이 개발이다. `modules`에는 변경할 모듈을 모두 넣는다. 한 번에 최대 12개다. `expected_paths`는 필요한 경로, `rules`는 일반 규칙 본문, `required_context`는 필수 지침이다. 검색만 호출하면 모듈 규칙 전체를 확인할 수 없다. 효자손에서 요구사항은 `기획/요구사항`, 의사결정은 `회의록/의사결정`을 지정하면 하위 지침과 상위 분류의 지침을 함께 읽는다.
 
 ### search_knowledge · 관련 문단
 
@@ -99,3 +99,9 @@ GUI를 종료한 뒤 macOS에서는 `bash run.sh`, Windows에서는 `.\run.cmd`�
 - `desktop.py`는 화면과 동기화 주기를 관리한다. `mcp_activity.py`는 AI 활동을 표시한다.
 
 기본 데이터 위치는 macOS의 `~/Library/Application Support/HyojaRAG`, Windows의 `%LOCALAPPDATA%\HyojaRAG`다. 저장소별 데이터에서 `main/repository`는 문서 복제본, `main/vectors`는 벡터 DB, `main/index.json`은 커밋과 검색 항목의 대응 정보다. 문서를 수정하려면 원본 저장소에 변경안을 제출한다.
+
+## 저장소별 분류 설정
+
+문서 저장소의 `문서관리/분류-설정.json`은 첫 관리 PR에 포함된다. main에 머지하고 동기화하면 해당 커밋에서 읽는다. 설정이 없는 저장소는 기존 폴더 규칙을 따른다. 두 앱을 함께 실행할 필요는 없다.
+
+버전 1에서 categories는 분류 경로, dated는 날짜 제목이 필요한 분류, include는 특정 분류에서 공통으로 읽을 다른 분류 목록이다. 각 분류는 상위 카테고리 지침도 읽는다. 분류 이름을 바꿀 때 연결된 적용 범위도 함께 옮긴다. 설정은 검색 문서로 색인하지 않는다.

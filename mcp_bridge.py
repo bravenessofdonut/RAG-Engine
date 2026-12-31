@@ -148,11 +148,13 @@ def read(db, repo, action, value="", offset=0, limit=5, module=""):
         except Exception:
             return "확인 불가"
 
+    if action == "context":
+        result["categories"]=policy.categories(policy.tree(repo,commit))
     if action == "rules":
         category, modules = value
         if len(modules) > 12:
             raise ValueError("Invalid scope")
-        names = {normalized_path(x) for x in files}
+        names = policy.tree(repo,commit)
         folders = [policy.destination(names, category, x) for x in modules or [""]]
         needed = set().union(*(policy.scope(names, f) for f in folders))
         missing, rules = [], []
@@ -166,7 +168,7 @@ def read(db, repo, action, value="", offset=0, limit=5, module=""):
                 rules.append({"path": item, "text": content})
             except Exception:
                 missing.append(item)
-        result.update(scopes=folders, expected_paths=sorted(needed), rules=rules, unavailable=missing,
+        result.update(categories=policy.categories(names),scopes=folders, expected_paths=sorted(needed), rules=rules, unavailable=missing,
                       status="ready" if not missing and context["status"] == "ready" else "incomplete")
         return result
     if action == "context":
@@ -275,7 +277,7 @@ def application(pool, library, base, origin="", settings=None):
 
     @server.tool(annotations={"readOnlyHint": True, "destructiveHint": False})
     async def get_rules(category: str = "개발", modules: list[str] | None = None) -> dict:
-        """Before changes read exact category and module guidance. Use 개발/아키텍처 for architecture or 개발 with modules. Supply all target Gradle modules. Check status and missing files."""
+        """Before changes read exact category and module guidance. Use the registered paths (개발/아키텍처, 기획/요구사항, 회의록/의사결정) or 개발 with modules. Supply all target Gradle modules. Check status and missing files."""
         return await call("rules", (category, modules or []))
 
     @server.tool(annotations={"readOnlyHint": True, "destructiveHint": False})
