@@ -28,7 +28,7 @@ class NestedCategories(unittest.TestCase):
             self.assertEqual(destination(self.new, path), path)
             self.assertEqual(scope(self.new, path),
                              {CORE, MANUAL, marker(parent), marker(path)})
-            self.assertIn(marker(path), scope(self.new-{marker(path)}, path))
+            self.assertIn(path+"/"+RULE, scope(self.new-{marker(path)}, path))
             with self.assertRaises(ValueError):
                 destination(self.new, path, "domain")
 

@@ -92,3 +92,21 @@ def test_general_queries_only_attach_always_enabled_personal_documents(project):
         assert not any(path.startswith(policy.PERSONAL) for path in result.get("paths", []))
     with pytest.raises(ValueError):
         read(db, repo, "get", ".개인컨텍스트/bob/개발/개발.md")
+
+
+def test_merged_context_and_missing_child(project):
+    db, repo, contents = project
+    files = db.state["files"]
+    for folder in ("개발", "기획", "기획/요구사항"):
+        rule = folder + "/" + policy.RULE
+        files[rule] = files.pop(folder + "/" + policy.CATEGORY)
+        contents.add(rule)
+    files.layout["include"] = {"개발": ["기획/요구사항"]}
+    result = work(db, repo)
+    assert result["status"] == "ready"
+    paths = [x["path"] for x in result["contexts"]]
+    assert paths.count(rule) == 1
+    assert not any(p.endswith(policy.CATEGORY) for p in paths)
+    del files[rule]
+    result = work(db, repo)
+    assert result["blocked"] and result["unavailable"] == [rule]

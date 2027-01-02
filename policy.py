@@ -104,6 +104,15 @@ def validate_requirements(paths, data):
     return data
 
 
+def category_context(paths, folder):
+    # While migrating, keep both documents when both exist.
+    legacy = folder + "/" + CATEGORY
+    rule = folder + "/" + RULE
+    if legacy not in paths:
+        return {rule}
+    return {legacy, rule} if rule in paths else {legacy}
+
+
 def scope(paths, folder):
     cat = folder.split("/")[0]
     required = {CORE, MANUAL}
@@ -116,13 +125,14 @@ def scope(paths, folder):
         if not roots and not protected(folder+"/문서.md"):
             raise ValueError("분류 미등록")
         for c in roots:
-            required.add(c+"/"+CATEGORY)
+            required.update(category_context(paths, c))
             extra = "문서관리/"+c.split("/")[-1]+".md"
             if extra in paths:
                 required.add(extra)
             for shared in paths.layout["include"].get(c,[]):
                 required.update(getattr(paths, "requirements", {}).get(shared, []))
-                required.update({shared+"/"+CATEGORY,shared+"/"+RULE})
+                required.update(category_context(paths, shared))
+                required.add(shared+"/"+RULE)
         parts = folder.split("/")
         for i in range(1,len(parts)+1):
             rule = "/".join(parts[:i])+"/"+RULE
@@ -132,9 +142,10 @@ def scope(paths, folder):
             required.add(folder+"/"+RULE)
         return required
     if cat=="개발" and (nested_arch(paths) or folder==ARCH or folder.startswith(ARCH+"/")):
-        required.update({ARCH+"/"+CATEGORY, ARCH+"/"+RULE})
+        required.update(category_context(paths, ARCH))
+        required.add(ARCH+"/"+RULE)
     if cat in CATEGORIES:
-        required.add(cat + "/" + CATEGORY)
+        required.update(category_context(paths, cat))
         if "문서관리/" + cat + ".md" in paths:
             required.add("문서관리/" + cat + ".md")
     # A registered subcategory inherits its parent category and its own guide.
@@ -142,7 +153,7 @@ def scope(paths, folder):
         if nested == ARCH:
             continue
         if folder == nested or folder.startswith(nested+"/"):
-            required.add(nested+"/"+CATEGORY)
+            required.update(category_context(paths, nested))
             extra = "문서관리/"+legacy+".md"
             if extra in paths:
                 required.add(extra)
