@@ -1,4 +1,5 @@
 """Shared HyojaRAG document contract v1. Paths are always Git paths."""
+import json
 import re
 from layout import CONFIG, Index, decode_layout, under
 import subprocess
@@ -85,9 +86,30 @@ def protected(path, paths=None):
             path.split("/")[-1].casefold() in {RULE, CATEGORY, "readme.md", "agents.md", "버전-기록.md"})
 
 
+DECLARATIONS = "문서관리/필수-컨텍스트.json"
+PERSONAL = ".개인컨텍스트/"
+
+
+def validate_requirements(paths, data):
+    if not isinstance(data, dict):
+        raise ValueError("필수 컨텍스트 선언 형식 오류")
+    for folder, documents in data.items():
+        if folder not in categories(paths) and not re.fullmatch(r"개발/모듈(/[a-zA-Z0-9_-]+)+", folder):
+            raise ValueError("등록되지 않은 컨텍스트 범위")
+        if not isinstance(documents, list) or not documents or len(documents) > 80:
+            raise ValueError("필수 컨텍스트 경로 목록 오류")
+        for path in documents:
+            if not isinstance(path, str) or not re.fullmatch(r"[가-힣A-Za-z0-9_-]+(/[가-힣A-Za-z0-9_-]+)+\.md", path):
+                raise ValueError("필수 컨텍스트 경로 오류")
+    return data
+
+
 def scope(paths, folder):
     cat = folder.split("/")[0]
     required = {CORE, MANUAL}
+    for root, documents in getattr(paths, "requirements", {}).items():
+        if under(folder, root):
+            required.update(documents)
     required.update(p for p in paths if p.startswith("필수지침/") and p.endswith(".md"))
     if getattr(paths,"layout",None):
         roots = [c for c in categories(paths) if under(folder,c)]
@@ -99,6 +121,7 @@ def scope(paths, folder):
             if extra in paths:
                 required.add(extra)
             for shared in paths.layout["include"].get(c,[]):
+                required.update(getattr(paths, "requirements", {}).get(shared, []))
                 required.update({shared+"/"+CATEGORY,shared+"/"+RULE})
         parts = folder.split("/")
         for i in range(1,len(parts)+1):
@@ -157,6 +180,11 @@ def tree(repo, sha):
         if int(git(repo,"cat-file","-s",files[CONFIG]))>64000:
             raise ValueError("분류 설정 크기 초과")
         files.layout=decode_layout(git(repo,"cat-file","blob",files[CONFIG]))
+    if DECLARATIONS in files:
+        blob = files[DECLARATIONS]
+        if int(git(repo, "cat-file", "-s", blob)) > 64000:
+            raise ValueError("필수 컨텍스트 선언 크기 초과")
+        files.requirements = validate_requirements(files, json.loads(git(repo, "cat-file", "blob", blob)))
     return files
 
 
@@ -183,6 +211,6 @@ def status(repo, sha, path, body):
             return "확인 불가"
         if before != now or any(old[p] != new[p] for p in now):
             return "재검토 필요"
-        return "적용 규칙 동일"
+        return "적용 컨텍스트 동일"
     except (OSError, ValueError, subprocess.SubprocessError):
         return "확인 불가"

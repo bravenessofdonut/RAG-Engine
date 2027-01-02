@@ -154,7 +154,7 @@ class Window(QWidget):
         policy_layout.addWidget(self.policy_status)
         self.policy = QTextBrowser()
         policy_layout.addWidget(self.policy, 1)
-        self.tabs.addTab(policy_page, "필수 지침")
+        self.tabs.addTab(policy_page, "필수 컨텍스트")
 
         docs_page = QWidget()
         docs_layout = QVBoxLayout(docs_page)
@@ -235,16 +235,19 @@ class Window(QWidget):
             self.copy.setText("기록 복사")
             self.copy.setEnabled(bool(self.activity.detail.toPlainText()))
             return
-        self.copy.setText(("결과 복사", "지침 복사", "원문 복사")[tab])
+        self.copy.setText(("결과 복사", "컨텍스트 복사", "원문 복사")[tab])
         self.copy.setEnabled(bool((self.search_count, self.policy_count, self.preview_ok)[tab]))
         self.caption.setText((f"관련 문서 {self.search_count}건" if self.search_count else REPO + " / main",
-                              f"전달 가능한 지침 {self.policy_count}건",
+                              f"전달 가능한 컨텍스트 {self.policy_count}건",
                               f"인덱싱된 문서 {self.paths.count()}건")[tab])
 
     def show_context(self, paths, context):
-        labels = {"ready": "정상", "missing": "지침 없음", "incomplete": "일부 누락"}
+        labels = {"ready": "정상", "missing": "컨텍스트 없음", "incomplete": "일부 누락"}
         reasons = {
-            "missing_core_document": "공통 지침 누락",
+            "personal_context_unavailable": "선택한 개인 컨텍스트 누락 또는 분량 초과",
+            "personal_settings_invalid": "개인 컨텍스트 설정 오류",
+            "git_read_failed": "기준 커밋에서 원문 조회 실패",
+            "missing_core_document": "공통 컨텍스트 누락",
             "too_many_required_documents": "문서 수 초과",
             "unreadable_or_oversized_document": "읽기 실패 또는 파일 크기 초과",
             "empty_document": "빈 문서",
@@ -252,8 +255,8 @@ class Window(QWidget):
         }
         status = labels[context["status"]]
         self.policy_count = len(context["documents"])
-        self.policy_status.setText(f"MCP 필수 지침 · {status} · {self.policy_count}개 전달 가능")
-        self.tabs.setTabText(1, f"필수 지침 · {status}")
+        self.policy_status.setText(f"MCP 필수 컨텍스트 · {status} · {self.policy_count}개 전달 가능")
+        self.tabs.setTabText(1, f"필수 컨텍스트 · {status}")
         blocks = [f'{item["path"]} — {reasons.get(item["reason"], item["reason"])}'
                   for item in context["unavailable"]]
         blocks.extend(f'{item["path"]}\n\n{item["text"]}' for item in context["documents"])
@@ -349,7 +352,7 @@ class Window(QWidget):
             self.policy.clear()
             self.policy_count = 0
             self.policy_status.setText("동기화 중…")
-            self.tabs.setTabText(1, "필수 지침")
+            self.tabs.setTabText(1, "필수 컨텍스트")
             self.tabs.setTabText(2, "전체 문서")
             self.begin(self.library.refresh)
 
@@ -427,7 +430,7 @@ class Window(QWidget):
                 return
             if self.syncing:
                 self.paths.clear()
-                self.policy_status.setText("동기화 실패 · 필수 지침을 확인할 수 없습니다.")
+                self.policy_status.setText("동기화 실패 · 필수 컨텍스트를 확인할 수 없습니다.")
                 self.tabs.setCurrentIndex(0)
             self.status.setText("동기화 실패" if self.syncing else "검색 실패")
             self.results.setPlainText(reason + "\n\nGit과 네트워크 상태를 확인하거나 다시 시도하세요.")

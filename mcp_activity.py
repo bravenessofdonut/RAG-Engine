@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QLabel,
                                QPushButton, QPlainTextEdit, QListWidget, QListWidgetItem)
 
-TITLES = {"context":"필수 지침", "search":"문서 검색", "rules":"규칙 조회",
+TITLES = {"work":"작업 컨텍스트", "context":"필수 컨텍스트", "search":"문서 검색", "rules":"컨텍스트 조회",
           "list":"목록 조회", "get":"원문 조회"}
 
 
@@ -47,10 +47,12 @@ class Activity(QWidget):
         ctx=result.get("required_context",{})
         status=result.get("status",ctx.get("status"))
         if status and status!="ready":
-            outcome="지침 누락"
+            outcome="컨텍스트 누락"
         label=f"{stamp}   {origin} · {title}"
         lines=[label+"   "+outcome, result.get("repository","")+"  "+result.get("commit","")]
         if args:
+            if action=="work":
+                lines.extend([args[0][0], ", ".join(result.get("scopes", []))])
             if action=="search":
                 lines.extend(["검색어   "+args[0],"모듈   "+(args[3] or "전체")])
             elif action=="rules":
@@ -68,8 +70,8 @@ class Activity(QWidget):
             lines.extend(["","문서 목록",*result["paths"]])
         for heading, docs in (("검색 결과",result.get("results",[])),
                               ("문서 원문",[result] if "text" in result else []),
-                              ("적용 규칙",result.get("rules",[])),
-                              ("필수 지침",ctx.get("documents",[]))):
+                              ("적용 컨텍스트",result.get("contexts",result.get("rules",[]))),
+                              ("필수 컨텍스트",ctx.get("documents",[]))):
             if docs:
                 lines.extend(["",heading+"  ·  "+str(len(docs))])
             for doc in docs:
