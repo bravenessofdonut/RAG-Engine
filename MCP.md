@@ -23,7 +23,9 @@ Claude Code 예시
 | `list_documents` | 인덱싱된 문서 목록, 필수 지침 |
 | `get_document` | 문서 원문, 필수 지침 |
 
-모든 조회 응답의 `required_context`에는 `status`, `paths`, `documents`, `unavailable`이 포함된다. `ready`는 필수 문서가 모두 읽힌 상태, `missing`은 필수지침 폴더에 검색 가능한 문서가 없는 상태, `incomplete`는 기본 지침 누락 또는 일부 읽기 오류·크기 제한 초과 상태다. 불완전한 경우에도 일반 검색 결과는 제공되며, AI는 프로젝트 변경 전에 지침을 확인하도록 안내받는다.
+조회 응답의 `required_context`에는 `status`, `paths`, `documents`, `unavailable`이 포함된다. `ready`는 필수 문서가 모두 읽힌 상태, `missing`은 인덱스나 필수 문서가 없는 상태, `incomplete`는 기본 지침 누락 또는 일부 읽기 오류·크기 제한 초과 상태다.
+
+필수 지침이 불완전하면 MCP는 검색 결과, 원문, 작업 규칙 제공을 중단한다. 경로 목록은 누락 확인용으로 제공한다. 필수 지침을 읽었어도 분류 또는 요청한 범위의 규칙을 확인하지 못하면 해당 응답에 `blocked: true`가 표시된다. AI는 작업을 중단하고 `message`, `reason`, `required_context.unavailable`과 범위별 `unavailable`을 확인해 사용자에게 알린다. 원인을 해결하고 동기화한 뒤 필요한 조회가 모두 성공하면 재개한다.
 
 필수 지침은 최대 8개, 합계 8,000자까지 원문을 제공한다. 한도 초과나 오류가 있는 문서는 `unavailable`에 표시하며 원문을 임의로 자르지 않는다. MCP의 일반 검색 결과에서는 필수 지침을 별도로 제외해 중복 전송을 줄인다. GUI와 CLI의 일반 검색 동작은 유지된다.
 

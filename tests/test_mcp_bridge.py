@@ -30,7 +30,7 @@ def test_guard():
         results.append(200)
 
     results = []
-    guard = Guard(app, "127.0.0.1:8765", False)
+    guard = Guard(app, "127.0.0.1:8765", False, ticket=None)
     host = (b"host", b"127.0.0.1:8765")
     for headers in ([host], [host, (b"origin", b"https://example.org")], [(b"host", b"other")]):
         asyncio.run(guard({"type": "http", "headers": headers}, None, send))
@@ -85,7 +85,7 @@ def test_required_context_uses_indexed_revision_and_unicode_paths(tmp_path):
 
     found = read(db, tmp_path, "search", "운영", limit=2)
     assert found["required_context"] == ctx
-    assert found["results"] == [{"path": doc_name}]
+    assert found["results"] == [{"path": doc_name, "rule_status": "관리 문서"}]
     assert searches == [("운영", 2, {unicodedata.normalize("NFD", REQUIRED_CORE),
                                      unicodedata.normalize("NFD", extra_name)})]
     assert read(db, tmp_path, "list")["required_context"] == ctx
@@ -118,3 +118,31 @@ def test_required_core_missing(monkeypatch, tmp_path):
     assert ctx["status"] == "incomplete"
     assert ctx["unavailable"] == [
         {"path": REQUIRED_CORE, "reason": "missing_core_document"}]
+
+
+@pytest.mark.parametrize("action,value", [
+    ("context", ""), ("search", "검색"), ("get", "문서.md"), ("rules", ("개발", [])),
+])
+def test_missing_revision_stops_work(tmp_path, action, value):
+    db = SimpleNamespace(state={"files": {REQUIRED_CORE: {}, "문서.md": {}}, "commit": "a" * 40})
+    result = read(db, tmp_path, action, value)
+    assert result["blocked"] is True
+    assert result["reason"] == "required_context_incomplete"
+    assert "중단" in result["message"]
+    assert result["required_context"]["unavailable"] == [
+        {"path": REQUIRED_CORE, "reason": "git_read_failed"}]
+    assert not {"results", "text", "rules", "categories"}.intersection(result)
+
+
+def test_unavailable_index_stops_work(tmp_path):
+    result = read(None, tmp_path, "context")
+    assert result["blocked"] and result["reason"] == "index_unavailable"
+    assert result["required_context"]["status"] == "missing"
+
+
+def test_category_failure_preserves_guidance(monkeypatch, tmp_path):
+    monkeypatch.setattr(IndexedRevision, "text", lambda self, path, max_bytes: "지침")
+    db = SimpleNamespace(state={"files": {REQUIRED_CORE: {}}, "commit": "a" * 40})
+    result = read(db, tmp_path, "context")
+    assert result["blocked"] and result["reason"] == "category_tree_unavailable"
+    assert result["required_context"]["status"] == "ready"
